@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>
+		Gamma
+	</title>
+	<script
+		src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"
+	></script>
+	<script
+		id="vertex-shader"
+		type="x-shader/x-vertex"
+	>
+		attribute vec4 a_position;
+		void main() {
+			gl_Position = a_position;
+		}
+	</script>
+	<script
+		id="fragment-shader"
+		type="x-shader/x-fragment"
+	>
+		precision mediump float;
+		uniform vec2 u_resolution;
+		uniform float u_gamma;
+		uniform float u_black_point;
+		uniform float u_white_point;
+
+		void main() {
+			float checker_size = 32.0;
+			vec2 checker_coord = floor(gl_FragCoord.xy / checker_size);
+			vec3 base_color;
+
+			float col = floor(mod(checker_coord.x, 4.0));
+			float row = floor(mod(checker_coord.y, 4.0));
+			float dither_pattern = mod(gl_FragCoord.x + gl_FragCoord.y, 2.0);
+
+			vec3 colorA = vec3(0.5);
+			vec3 colorB = mix(vec3(0.0), vec3(1.0), dither_pattern);
+			vec3 colorC = mix(vec3(u_black_point), vec3(1.0), dither_pattern);
+			vec3 colorD = mix(vec3(0.0), vec3(u_white_point), dither_pattern);
+
+			if (row < 1.0) { // Row 0: A B C D
+				if (col < 1.0) { base_color = colorA; }
+				else if (col < 2.0) { base_color = colorB; }
+				else if (col < 3.0) { base_color = colorC; }
+				else { base_color = colorD; }
+			} else if (row < 2.0) { // Row 1: A B D C
+				if (col < 1.0) { base_color = colorA; }
+				else if (col < 2.0) { base_color = colorB; }
+				else if (col < 3.0) { base_color = colorD; }
+				else { base_color = colorC; }
+			} else if (row < 3.0) { // Row 2: C D A B
+				if (col < 1.0) { base_color = colorC; }
+				else if (col < 2.0) { base_color = colorD; }
+				else if (col < 3.0) { base_color = colorA; }
+				else { base_color = colorB; }
+			} else { // Row 3: D C A B
+				if (col < 1.0) { base_color = colorD; }
+				else if (col < 2.0) { base_color = colorC; }
+				else if (col < 3.0) { base_color = colorA; }
+				else { base_color = colorB; }
+			}
+
+			vec3 final_color = pow(base_color, vec3(1.0 / u_gamma));
+			gl_FragColor = vec4(clamp(final_color, 0.0, 1.0), 1.0);
+		}
+	</script>
+	<script
+		id="image-vertex-shader"
+		type="x-shader/x-vertex"
+	>
+		attribute vec4 a_position;
+		attribute vec2 a_texCoord;
+		varying vec2 v_texCoord;
+		void main() {
+			gl_Position = a_position;
+			v_texCoord = a_texCoord;
+		}
+	</script>
+	<script
+		id="image-fragment-shader"
+		type="x-shader/x-fragment"
+	>
+		precision mediump float;
+		varying vec2 v_texCoord;
+		uniform sampler2D u_texture;
+		uniform float u_gamma;
+		uniform float u_black_point;
+		uniform float u_white_point;
+		uniform vec2 u_canvas_resolution;
+		uniform vec2 u_image_resolution;
+
+		void main() {
+			vec2 uv = v_texCoord;
+
+			float canvasAspect = u_canvas_resolution.x / u_canvas_resolution.y;
+			float imageAspect = u_image_resolution.x / u_image_resolution.y;
+
+			float scaleX = 1.0;
+			float scaleY = 1.0;
+			float offsetX = 0.0;
+			float offsetY = 0.0;
+
+			if (canvasAspect > imageAspect) {
+				scaleX = imageAspect / canvasAspect;
+				offsetX = (1.0 - scaleX) / 2.0;
+			} else {
+				scaleY = canvasAspect / imageAspect;
+				offsetY = (1.0 - scaleY) / 2.0;
+			}
+
+			vec2 scaledUv = vec2((uv.x - offsetX) / scaleX, (uv.y - offsetY) / scaleY);
+
+			vec3 texColor = vec3(u_black_point, u_black_point, u_black_point);
+
+			if (0.0 <= scaledUv.x && scaledUv.x <= 1.0 && 0.0 <= scaledUv.y && scaledUv.y <= 1.0)
+			{
+				texColor = texture2D(u_texture, scaledUv).rgb;
+			}
+
+			vec3 linearColor = pow(texColor, vec3(2.2));
+
+			vec3 scaled_color = linearColor * (u_white_point - u_black_point) + u_black_point;
+
+			vec3 corrected_color = pow(scaled_color, vec3(1.0 / u_gamma));
+
+			gl_FragColor = vec4(clamp(corrected_color, 0.0, 1.0), 1.0);
+		}
+	</script>
+	<script>
+		function main()
+		{
+			const state = {
+				gamma: { min: 1.0, max: 3.0, val: 2.2 },
+				black: { min: 0.0, max: 0.6, val: 0.0 },
+				white: { min: 0.4, max: 1.0, val: 1.0 },
+				resolution: [1, 1],
+			};
+
+			const { slider: gammaSlider, value: gammaValue }  = buildUI({
+				id:"gamma",
+				label: "Gamma",
+				min: state.gamma.min,
+				max: state.gamma.max,
+				step: 0.01,
+				value: state.gamma.val,
+				text: "Adjust until you don't see squares. This is setting the gamma correction. If you see vertical boxes, this setting is what need to be adjusting."
+			});
+
+			const { slider: blackSlider, value: blackValue }  = buildUI({
+				id:"black",
+				label: "Black Point",
+				min: 0,
+				max: 1,
+				step: 0.001,
+				value: 0,
+				text: "Adjust until you just barely cant see squares. This sets the black point. If you see light diagonal strips, this setting is what need to be adjusting"
+			});
+
+			const { slider: whiteSlider, value: whiteValue }  = buildUI({
+				id:"white",
+				label: "White Point",
+				min: 0,
+				max: 1,
+				step: 0.001,
+				value: 1,
+				text: "Adjust until you just barely cant see squares. This sets the white point. If you see dark diagonal strips, this setting is what need to be adjusting"
+			});
+
+			const { gl: calGl, program: calShaderProgram } = link("glCanvas", "vertex-shader", "fragment-shader");
+			const { gl: imgGl, program: imgShaderProgram } = link("imageCanvas", "image-vertex-shader", "image-fragment-shader");
+
+			const calProgramInfo = {
+				program: calShaderProgram,
+				attribLocations: {
+					vertexPosition: calGl.getAttribLocation(calShaderProgram, "a_position"),
+				},
+				uniformLocations: {
+					resolution: calGl.getUniformLocation(calShaderProgram, "u_resolution"),
+					gamma: calGl.getUniformLocation(calShaderProgram, "u_gamma"),
+					blackPoint: calGl.getUniformLocation(calShaderProgram, "u_black_point"),
+					whitePoint: calGl.getUniformLocation(calShaderProgram, "u_white_point"),
+				},
+			};
+
+			const imgProgramInfo = {
+				program: imgShaderProgram,
+				attribLocations: {
+					vertexPosition: imgGl.getAttribLocation(imgShaderProgram, "a_position"),
+					textureCoord: imgGl.getAttribLocation(imgShaderProgram, "a_texCoord"),
+				},
+				uniformLocations: {
+					gamma: imgGl.getUniformLocation(imgShaderProgram, "u_gamma"),
+					blackPoint: imgGl.getUniformLocation(imgShaderProgram, "u_black_point"),
+					whitePoint: imgGl.getUniformLocation(imgShaderProgram, "u_white_point"),
+					texture: imgGl.getUniformLocation(imgShaderProgram, "u_texture"),
+					canvasResolution: imgGl.getUniformLocation(imgShaderProgram, "u_canvas_resolution"),
+					imageResolution: imgGl.getUniformLocation(imgShaderProgram, "u_image_resolution"),
+				}
+			};
+
+			const calPositionBuffer = initBuffers(calGl, [-1, 1, 1, 1, -1, -1, 1, -1]);
+			const imgPositionBuffer = initBuffers(imgGl, [-1, 1, 1, 1, -1, -1, 1, -1]);
+			const imgTextureBuffer = initBuffers(imgGl, [0, 0, 1, 0, 0, 1, 1, 1]);
+
+			// Create texture and load image
+			const texture = imgGl.createTexture();
+			imgGl.bindTexture(imgGl.TEXTURE_2D, texture);
+			imgGl.texImage2D(imgGl.TEXTURE_2D, 0, imgGl.RGBA, 1, 1, 0, imgGl.RGBA, imgGl.UNSIGNED_BYTE, new Uint8Array([255, 0, 255, 255])); // Magenta placeholder
+
+			const image = new Image();
+			image.crossOrigin = "anonymous";
+			image.onload = function() {
+				state.resolution = [image.width, image.height];
+				imgGl.bindTexture(imgGl.TEXTURE_2D, texture);
+				imgGl.texImage2D(imgGl.TEXTURE_2D, 0, imgGl.RGBA, imgGl.RGBA, imgGl.UNSIGNED_BYTE, image);
+				imgGl.texParameteri(imgGl.TEXTURE_2D, imgGl.TEXTURE_WRAP_S, imgGl.CLAMP_TO_EDGE);
+				imgGl.texParameteri(imgGl.TEXTURE_2D, imgGl.TEXTURE_WRAP_T, imgGl.CLAMP_TO_EDGE);
+				imgGl.texParameteri(imgGl.TEXTURE_2D, imgGl.TEXTURE_MIN_FILTER, imgGl.LINEAR);
+			};
+
+			gammaSlider.addEventListener("input", (e) =>
+			{
+				state.gamma.val = parseFloat(e.target.value);
+				updateUI();
+			});
+
+			blackSlider.addEventListener("input", (e) =>
+			{
+				state.black.val = taper(e.target, 0, 1, state.black.min, state.black.max);
+				updateUI();
+			});
+
+			whiteSlider.addEventListener("input", (e) =>
+			{
+				state.white.val = taper(e.target, 0, 1, state.white.min, state.white.max);
+				updateUI();
+			});
+
+			const imagePicker = document.getElementById("image-picker");
+			imagePicker.addEventListener("change", (e) => {
+				const file = e.target.files[0];
+				if (file) {
+					image.src = URL.createObjectURL(file);
+				}
+			});
+			image.src = imagePicker.dataset.default;
+
+			updateUI();
+			requestAnimationFrame(render);
+
+			//////////
+
+			function buildUI(config)
+			{
+				let container = document.getElementById("sliders");
+				let tempContainer = document.createElement("div");
+				container.append(tempContainer);
+				container = tempContainer;
+
+				tempContainer = document.createElement("div");
+				tempContainer.className = "flex justify-between items-center mb-1";
+
+				const label = document.createElement("label");
+				const value = document.createElement("span");
+				const slider = document.createElement("input");
+				const text = document.createElement("p");
+
+				label.textContent = config.label;
+				label.setAttribute("class", "font-medium text-slate-200");
+				label.setAttribute("for", `${config.id}-slider`);
+
+				value.setAttribute("class", "text-sm font-mono bg-gray-700 px-2 py-0.5 rounded");
+				value.setAttribute("for", `${config.id}-value`);
+
+				slider.id = `${config.id}-slider`;
+				slider.setAttribute("class", "bg-gray-700 appearance-none w-full rounded-full outline-none h-3 transition-opacity opacity-75 hover:opacity-100");
+				slider.setAttribute("type", "range");
+				slider.setAttribute("min", config.min);
+				slider.setAttribute("max", config.max);
+				slider.setAttribute("step", config.step);
+				slider.setAttribute("value", config.value);
+
+				text.textContent = config.text;
+				text.setAttribute("class", "text-xs text-slate-500 mt-2");
+
+				tempContainer.append(label, value);
+				container.append(tempContainer, slider, text);
+
+				return { slider, value };
+			}
+
+			function updateUI()
+			{
+				gammaValue.textContent = state.gamma.val.toFixed(2);
+				blackValue.textContent = state.black.val.toFixed(3);
+				whiteValue.textContent = state.white.val.toFixed(3);
+			}
+
+			function render()
+			{
+				drawCalibrationScene();
+				drawImageScene();
+				requestAnimationFrame(render);
+			}
+
+			function taper(input, iMin, iMax, oMin, oMax)
+			{
+				const raw = parseFloat(input.value);
+				const linear = (raw - iMin) / (iMax - iMin);
+				return oMin + Math.pow(linear, 2) * (oMax - oMin);
+			}
+
+			function drawCalibrationScene()
+			{
+				resizeCanvasToDisplaySize(calGl.canvas);
+				calGl.viewport(0, 0, calGl.canvas.width, calGl.canvas.height);
+				calGl.clearColor(0.0, 0.0, 0.0, 1.0);
+				calGl.clear(calGl.COLOR_BUFFER_BIT);
+				calGl.useProgram(calProgramInfo.program);
+				calGl.uniform2f(calProgramInfo.uniformLocations.resolution, calGl.canvas.width, calGl.canvas.height);
+				calGl.uniform1f(calProgramInfo.uniformLocations.gamma, state.gamma.val);
+				calGl.uniform1f(calProgramInfo.uniformLocations.blackPoint, state.black.val);
+				calGl.uniform1f(calProgramInfo.uniformLocations.whitePoint, state.white.val);
+
+				calGl.bindBuffer(calGl.ARRAY_BUFFER, calPositionBuffer);
+				calGl.vertexAttribPointer(calProgramInfo.attribLocations.vertexPosition, 2, calGl.FLOAT, false, 0, 0);
+				calGl.enableVertexAttribArray(calProgramInfo.attribLocations.vertexPosition);
+				calGl.drawArrays(calGl.TRIANGLE_STRIP, 0, 4);
+			}
+
+			function drawImageScene()
+			{
+				resizeCanvasToDisplaySize(imgGl.canvas);
+				imgGl.viewport(0, 0, imgGl.canvas.width, imgGl.canvas.height);
+				imgGl.clearColor(0.0, 0.0, 0.0, 1.0);
+				imgGl.clear(imgGl.COLOR_BUFFER_BIT);
+				imgGl.useProgram(imgProgramInfo.program);
+
+				imgGl.uniform1f(imgProgramInfo.uniformLocations.gamma, state.gamma.val);
+				imgGl.uniform1f(imgProgramInfo.uniformLocations.blackPoint, state.black.val);
+				imgGl.uniform1f(imgProgramInfo.uniformLocations.whitePoint, state.white.val);
+				imgGl.uniform2f(imgProgramInfo.uniformLocations.canvasResolution, imgGl.canvas.width, imgGl.canvas.height);
+				imgGl.uniform2f(imgProgramInfo.uniformLocations.imageResolution, state.resolution[0], state.resolution[1]);
+
+				imgGl.bindBuffer(imgGl.ARRAY_BUFFER, imgPositionBuffer);
+				imgGl.vertexAttribPointer(imgProgramInfo.attribLocations.vertexPosition, 2, imgGl.FLOAT, false, 0, 0);
+				imgGl.enableVertexAttribArray(imgProgramInfo.attribLocations.vertexPosition);
+
+				imgGl.bindBuffer(imgGl.ARRAY_BUFFER, imgTextureBuffer);
+				imgGl.vertexAttribPointer(imgProgramInfo.attribLocations.textureCoord, 2, imgGl.FLOAT, false, 0, 0);
+				imgGl.enableVertexAttribArray(imgProgramInfo.attribLocations.textureCoord);
+
+				imgGl.activeTexture(imgGl.TEXTURE0);
+				imgGl.bindTexture(imgGl.TEXTURE_2D, texture);
+				imgGl.uniform1i(imgProgramInfo.uniformLocations.texture, 0);
+
+				imgGl.drawArrays(imgGl.TRIANGLE_STRIP, 0, 4);
+			}
+
+			function link(canvas, vertex, fragment)
+			{
+				const gl = document.getElementById(canvas)?.getContext("webgl");
+				const vs = document.getElementById(vertex)?.text;
+				const fs = document.getElementById(fragment)?.text;
+
+				if (!gl) throw new Error("no webgl");
+				if (!vs) throw new Error("not found " + vertex);
+				if (!fs) throw new Error("not found " + fragment);
+
+				const program = gl.createProgram();
+				gl.attachShader(program, loadShader(gl, gl.VERTEX_SHADER, vs));
+				gl.attachShader(program, loadShader(gl, gl.FRAGMENT_SHADER, fs));
+				gl.linkProgram(program);
+
+				if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("init " + gl.getProgramInfoLog(program));
+
+				return { gl, program };
+			}
+
+
+
+			function loadShader(gl, type, source)
+			{
+				const shader = gl.createShader(type);
+				gl.shaderSource(shader, source);
+				gl.compileShader(shader);
+				if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error("compile " + gl.getShaderInfoLog(shader));
+				return shader;
+			}
+
+			function initBuffers(gl, positions)
+			{
+				const buffer = gl.createBuffer();
+				gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+				gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
+				return buffer;
+			}
+
+			function resizeCanvasToDisplaySize(canvas)
+			{
+				const displayWidth  = canvas.clientWidth;
+				const displayHeight = canvas.clientHeight;
+				if (canvas.width  !== displayWidth || canvas.height !== displayHeight)
+				{
+					canvas.width  = displayWidth;
+					canvas.height = displayHeight;
+					return true;
+				}
+				return false;
+			}
+		}
+
+		window.onload = main;
+	</script>
+</head>
+
+<body
+	class="bg-gray-900 text-slate-300 flex flex-col items-center justify-center min-h-screen p-4 gap-8"
+>
+	<div
+		class="w-full max-w-4xl bg-gray-800 rounded-2xl shadow-2xl p-4 sm:p-6 md:p-8 flex flex-col lg:flex-row gap-8"
+	>
+		<div
+			class="flex-grow lg:w-2/3 aspect-video bg-black rounded-lg overflow-hidden"
+		>
+			<canvas
+				class="w-full h-full block"
+				id="glCanvas"
+			></canvas>
+		</div>
+
+		<div
+			class="flex-shrink-0 lg:w-1/3 flex flex-col gap-6"
+		>
+			<div>
+				<h1
+					class="text-2xl font-bold text-white"
+				>
+					Display Calibration
+				</h1>
+				<p
+					class="text-sm text-slate-400 mt-1"
+				>
+					Adjust the sliders to calibrate your display. The idea is the the image to the left is a blank grey rectangle, with no patterns in it. Look at the screen from a comfortable distance. Do not zoom in, this will break the test.
+				</p>
+			</div>
+
+			<div
+				class="space-y-6 pt-4"
+				id="sliders"
+			></div>
+		</div>
+	</div>
+
+	<div
+		class="w-full max-w-4xl bg-gray-800 rounded-2xl shadow-2xl p-2"
+	>
+		<div
+			class="aspect-video rounded-xl overflow-hidden"
+		>
+			<canvas
+				class="w-full h-full block"
+				id="imageCanvas"
+			></canvas>
+		</div>
+		<div
+			class="flex justify-center mt-2"
+		>
+			<label
+				class="cursor-pointer bg-gray-700 text-slate-200 px-5 p-2 rounded-lg hover:bg-gray-600 transition-colors font-medium"
+				for="image-picker"
+			>
+				Choose Custom Image
+			</label>
+			<input
+				type="file"
+				id="image-picker"
+				class="hidden"
+				accept="image/*"
+				data-default="https://upload.wikimedia.org/wikipedia/commons/f/fa/Weeki_Wachee_spring_10079u.jpg"
+			></input>
+		</div>
+	</div>
+</body>
+</html>
